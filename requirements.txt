@@ -1,6 +1,13 @@
-# PyTorch built for CUDA 12.8, required by RTX 50-series (Blackwell) GPUs and fine for older ones.
-# Works on Linux and Windows. On a machine without an NVIDIA GPU, delete the next line to get the CPU build.
---extra-index-url https://download.pytorch.org/whl/cu128
+# Install PyTorch FIRST, from PyTorch's own index, so you get the GPU build:
+#
+#   pip install torch --index-url https://download.pytorch.org/whl/cu132
+#
+# (On PyPI, Windows only has the CPU build. If torch is installed from this file instead,
+#  you silently get a CPU-only PyTorch.) Then:
+#
+#   pip install -r requirements.txt
+#
+# torch below is then already satisfied and is left alone.
 torch>=2.7
 numpy>=1.26
 pillow>=10.0

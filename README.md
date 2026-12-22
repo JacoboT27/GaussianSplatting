@@ -68,6 +68,7 @@ splat/
   io/frames.py             video -> sharp frames
   io/ply.py                standard 3DGS .ply read/write
   capture/check.py         capture quality report
+scripts/check_gpu.py       check that PyTorch can use the GPU, and what to fix if not
 scripts/download_data.py   fetch one Mip-NeRF 360 scene (about 100-300 MB, not the 12.5 GB archive)
 examples/                  runnable demo per milestone
 docs/                      concept notes and the capture guide
@@ -76,9 +77,13 @@ tests/                     renderer vs brute force, gradients, projection, .ply 
 
 ## Setup
 
-Tested with Python 3.12 and PyTorch 2.7 or newer. An NVIDIA GPU is needed for training real
-scenes. The RTX 50 series (Blackwell) needs **CUDA 12.8 or newer**, which every option below
-installs. Milestones 0 to 3 also run on a CPU.
+Tested with Python 3.12. An NVIDIA GPU is needed to train real scenes; milestones 0 to 3 also run
+on a CPU. RTX 50-series (Blackwell) cards need a PyTorch build for **CUDA 12.8 or newer**. Current
+PyTorch uses CUDA 13.2, which needs NVIDIA driver 580 or newer.
+
+> **Install PyTorch from PyTorch's own index, not from PyPI.** On Windows, PyPI only has the
+> CPU build, so a plain `pip install torch` silently gives you a PyTorch that can't see the GPU.
+> Every option below takes care of this. Afterwards, run `python scripts/check_gpu.py`.
 
 ### Option A: conda (recommended on Ubuntu)
 
@@ -86,20 +91,23 @@ installs. Milestones 0 to 3 also run on a CPU.
 conda env create -f environment.yml
 conda activate splat
 pip install -e . --no-deps
+python scripts/check_gpu.py
 ```
 
-### Option B: venv + pip (Linux, Windows, macOS)
+### Option B: venv + pip (Linux or Windows)
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+source .venv/bin/activate              # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install torch --index-url https://download.pytorch.org/whl/cu132    # GPU build, first
 pip install -r requirements.txt
 pip install -e . --no-deps
+python scripts/check_gpu.py
 ```
 
-You also need `ffmpeg` on your PATH for video input. Install it with `sudo apt install ffmpeg`
-on Ubuntu or `winget install ffmpeg` on Windows. Without an NVIDIA GPU, delete the
-`--extra-index-url` line in `requirements.txt` to get the CPU build of PyTorch.
+Without an NVIDIA GPU, use `pip install torch` for the first install line instead. For video input
+you also need `ffmpeg` on your PATH: `sudo apt install ffmpeg` on Ubuntu, `winget install ffmpeg`
+on Windows.
 
 ### Option C: Docker (Linux, or Windows with WSL2)
 
@@ -107,6 +115,7 @@ Requires the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud
 
 ```bash
 docker build -t splat .
+docker run --gpus all --rm splat python scripts/check_gpu.py
 docker run --gpus all --rm -v "$PWD/data:/workspace/data" -v "$PWD/outputs:/workspace/outputs" \
     splat python main.py data/garden --images images_4
 ```
@@ -114,9 +123,12 @@ docker run --gpus all --rm -v "$PWD/data:/workspace/data" -v "$PWD/outputs:/work
 ### Check the install
 
 ```bash
-pytest                                            # 8 tests, a few seconds
-python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+python scripts/check_gpu.py    # should end with "All good: training will run on the GPU."
+pytest                         # 8 tests, a few seconds
 ```
+
+If `check_gpu.py` reports a CPU-only build, reinstall the GPU build inside your environment:
+`pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu132`
 
 ## Quick start
 

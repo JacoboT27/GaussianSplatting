@@ -1,4 +1,7 @@
-# conda env create -f environment.yml && conda activate splat && pip install -e . --no-deps
+# conda env create -f environment.yml
+# conda activate splat
+# pip install -e . --no-deps
+# python scripts/check_gpu.py
 name: splat
 channels:
   - conda-forge
@@ -6,5 +9,10 @@ dependencies:
   - python=3.12
   - pip
   - ffmpeg
+  - numpy>=1.26
+  - pillow>=10.0
+  - pytest>=8.0
   - pip:
-      - -r requirements.txt
+      # PyTorch's own index, so pip installs the CUDA 13.2 GPU build (RTX 50-series needs CUDA 12.8+)
+      - --index-url https://download.pytorch.org/whl/cu132
+      - torch>=2.7
