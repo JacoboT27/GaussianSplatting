@@ -1,0 +1,10 @@
+# conda env create -f environment.yml && conda activate splat && pip install -e . --no-deps
+name: splat
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - ffmpeg
+  - pip:
+      - -r requirements.txt
