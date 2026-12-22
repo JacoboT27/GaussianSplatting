@@ -1,0 +1,7 @@
+# PyTorch built for CUDA 12.8, required by RTX 50-series (Blackwell) GPUs and fine for older ones.
+# Works on Linux and Windows. On a machine without an NVIDIA GPU, delete the next line to get the CPU build.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch>=2.7
+numpy>=1.26
+pillow>=10.0
+pytest>=8.0
