@@ -53,6 +53,11 @@ def main():
     ap.add_argument("--init-scale", type=float, default=1.0,
                     help="starting size as a multiple of the neighbour distance (the paper uses 0.1 "
                          "for 30k-step runs; in short runs that leaves gaps that take long to close)")
+    ap.add_argument("--init-opacity", type=float, default=0.5)                                    # MCMC
+    ap.add_argument("--no-noise", action="store_true", help="experiment: switch off position noise")
+    ap.add_argument("--no-reg", action="store_true", help="experiment: switch off the regularisers")
+    ap.add_argument("--stop-at", type=int, default=None,
+                    help="stop early at this step, keeping the --steps schedule (for quick comparisons)")
     ap.add_argument("--test-every", type=int, default=8)
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--out", default=None)
@@ -97,10 +102,11 @@ def main():
         keep = torch.randperm(len(xyz))[: args.init_points]
         xyz, rgb = xyz[keep], rgb[keep]
     xyz, rgb = xyz.to(device), rgb.to(device)
-    gaussians = Gaussians.from_points(xyz, rgb, sh_degree=3, init_opacity=0.5,
+    gaussians = Gaussians.from_points(xyz, rgb, sh_degree=3, init_opacity=args.init_opacity,
                                       init_scale=args.init_scale * knn_mean_distance(xyz, k=3)).to(device)
     densifier = MCMCDensifier(cap_max=args.cap, refine_start=args.refine_start,
-                              refine_stop=int(0.8 * args.steps))
+                              refine_stop=int(0.8 * args.steps),
+                              noise_lr=0.0 if args.no_noise else 5e5)
     say(f"start with {len(gaussians)} Gaussians, cap {args.cap}")
 
     p = gaussians.params
@@ -126,7 +132,8 @@ def main():
     # ---- train ---------------------------------------------------------------------------------------
     t0 = time.time()
     order, moved = [], {"relocated": 0, "added": 0}
-    for step in range(1, args.steps + 1):
+    last = args.stop_at or args.steps
+    for step in range(1, last + 1):
         sh_degree = min(3, (step - 1) // 1000)
         lr_now = lr_means * (0.01 ** (step / args.steps))
         optimizer.param_groups[0]["lr"] = lr_now
@@ -136,7 +143,8 @@ def main():
 
         rendered = render(gaussians, cams[i], sh_degree=sh_degree, background=background).image
         loss = 0.8 * (rendered - photos[i]).abs().mean() + 0.2 * (1 - ssim(rendered, photos[i]))
-        loss = loss + densifier.regularization(gaussians)                              # MCMC
+        if not args.no_reg:
+            loss = loss + densifier.regularization(gaussians)                          # MCMC
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         optimizer.step()
@@ -148,7 +156,7 @@ def main():
             say(f"step {step:6d}  loss {loss.item():.4f}  {(time.time() - t0) / step:.2f} s/step{mem}  "
                 f"{len(gaussians)} Gaussians (last 100 steps: {moved['relocated']} relocated, {moved['added']} added)")
             moved = {"relocated": 0, "added": 0}
-        if step % args.eval_every == 0 or step == args.steps:
+        if step % args.eval_every == 0 or step == last:
             _, ps, ss = evaluate()
             say(f"  held-out: PSNR {ps:.2f} dB  SSIM {ss:.3f}")
 

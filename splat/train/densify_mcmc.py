@@ -35,30 +35,33 @@ from torch import Tensor, nn
 
 from ..gaussians import Gaussians, build_covariance
 
-N_MAX = 51  # at most this many copies of one Gaussian in a single move
-_BINOMS = torch.tensor([[math.comb(n, k) for k in range(N_MAX)] for n in range(N_MAX)],
-                       dtype=torch.float32)
-
-
 def relocation_opacity_scale(opacity: Tensor, scale: Tensor, copies: Tensor) -> tuple[Tensor, Tensor]:
     """New opacity and scale for each of `copies` Gaussians that replace one Gaussian.
 
     Opacity: N copies blended on top of each other let through (1 - o')^N of the light, so
     to match the original's (1 - o):   o' = 1 - (1 - o)^(1/N).
-    Scale: chosen so the summed *profile* of the stacked copies matches the original as well,
-    which leads to the series below (Kheradmand et al., Eq. 9).
-    """
-    n = copies.clamp(1, N_MAX - 1).long()
-    new_o = 1.0 - torch.pow(1.0 - opacity, 1.0 / n)
 
-    i = torch.arange(1, N_MAX, device=opacity.device)[None, :, None]         # (1, N_MAX-1, 1)
-    k = torch.arange(N_MAX, device=opacity.device)[None, None, :]             # (1, 1, N_MAX)
-    binoms = _BINOMS.to(opacity.device)[i - 1, k]                             # C(i-1, k)
-    terms = binoms * (-1.0) ** k / torch.sqrt(k + 1.0) * new_o[:, None, None] ** (k + 1)
-    terms = torch.where((k < i) & (i <= n[:, None, None]), terms, torch.zeros_like(terms))
-    denom = terms.sum(dim=(1, 2))
-    new_scale = (opacity / denom)[:, None] * scale
-    return new_o, new_scale
+    Scale: chosen so that the N stacked copies block the same *total* amount of light as the
+    original. Along a line through the centre, a Gaussian of size s blocks o * exp(-x^2/2s^2);
+    N stacked copies of size s' block 1 - (1 - o' exp(-x^2/2s'^2))^N. Integrating both over x
+    and solving for s' gives
+
+        s' = s * o / D,    D = 2/sqrt(pi) * integral_0^inf  1 - (1 - o' exp(-u^2))^N  du
+
+    The paper (Kheradmand et al., Eq. 9) writes D as a double sum of binomial terms with
+    alternating signs, which is the same number but loses all precision in float32 once N
+    reaches about 30 (it came out inf or negative). The integrand here is between 0 and 1 and
+    smooth, so a simple trapezoid rule on u in [0, 8] is accurate and always positive.
+    For N = 1 it gives D = o, so the Gaussian is unchanged.
+    """
+    n = copies.to(torch.float64)[:, None]
+    o = opacity.to(torch.float64)
+    new_o = 1.0 - torch.pow(1.0 - o, 1.0 / n[:, 0])
+    u = torch.linspace(0.0, 8.0, 513, dtype=torch.float64, device=opacity.device)
+    covered = 1.0 - torch.pow(1.0 - new_o[:, None] * torch.exp(-u * u), n)
+    denom = 2.0 / math.sqrt(math.pi) * torch.trapezoid(covered, u, dim=1)
+    new_scale = (o / denom.clamp_min(1e-12)).to(scale.dtype)[:, None] * scale
+    return new_o.to(opacity.dtype), new_scale
 
 
 class MCMCDensifier:
@@ -115,11 +118,21 @@ class MCMCDensifier:
     @torch.no_grad()
     def add_noise(self, g: Gaussians, lr_means: float) -> None:
         """Langevin noise on positions, shaped like each Gaussian and nearly zero unless it is
-        almost transparent: sigmoid(100 * ((1 - opacity) - 0.995)) is ~1 only for opacity < 0.005."""
+        almost transparent: sigmoid(100 * ((1 - opacity) - 0.995)) is ~1 only for opacity < 0.005.
+
+        The step grows with the square of the Gaussian's size (covariance x noise). The paper's
+        setting starts Gaussians small, but a large, nearly transparent one can be thrown hundreds
+        of scene-widths in one step: that is how a run of ours ended with blobs at +-20,000 units
+        and NaNs. So we cap each step at the Gaussian's own largest radius. Small Gaussians, the
+        usual case, are not affected.
+        """
         gate = torch.sigmoid(100.0 * ((1.0 - g.opacities) - 0.995))
         noise = torch.randn_like(g.means) * gate[:, None] * self.noise_lr * lr_means
-        cov = build_covariance(g.scales, g.quats)
-        g.params["means"].add_((cov @ noise[:, :, None])[:, :, 0])
+        scales = g.scales
+        step = (build_covariance(scales, g.quats) @ noise[:, :, None])[:, :, 0]
+        max_step = scales.max(dim=1).values
+        shrink = (max_step / step.norm(dim=1).clamp_min(1e-12)).clamp(max=1.0)
+        g.params["means"].add_(step * shrink[:, None])
 
     # ---- helpers -----------------------------------------------------------------------------------
     @staticmethod

@@ -31,7 +31,7 @@ from .sh import num_sh_coeffs, rgb_to_sh
 
 def quat_to_rotmat(q: Tensor) -> Tensor:
     """(N, 4) quaternions (w, x, y, z), not necessarily normalised -> (N, 3, 3)."""
-    q = q / q.norm(dim=-1, keepdim=True)
+    q = q / q.norm(dim=-1, keepdim=True).clamp_min(1e-12)
     w, x, y, z = q.unbind(-1)
     return torch.stack([
         1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
@@ -67,17 +67,17 @@ class Gaussians:
         init_scale: (N,) isotropic size; defaults to the mean distance to the 3 nearest points,
         so neighbouring blobs just touch.
         """
-        n = xyz.shape[0]
+        n, dev = xyz.shape[0], xyz.device   # create every tensor on the same device as xyz
         if init_scale is None:
             init_scale = knn_mean_distance(xyz, k=3)
         k = num_sh_coeffs(sh_degree)
-        sh = torch.zeros(n, k, 3)
+        sh = torch.zeros(n, k, 3, device=dev)
         sh[:, 0] = rgb_to_sh(rgb)
         params = {
             "means": xyz.clone().float(),
-            "log_scales": torch.log(init_scale.clamp_min(1e-7))[:, None].repeat(1, 3).float(),
-            "quats": torch.tensor([1.0, 0.0, 0.0, 0.0]).repeat(n, 1),
-            "opacity_logits": torch.logit(torch.full((n,), init_opacity)),
+            "log_scales": torch.log(init_scale.to(dev).clamp_min(1e-7))[:, None].repeat(1, 3).float(),
+            "quats": torch.tensor([1.0, 0.0, 0.0, 0.0], device=dev).repeat(n, 1),
+            "opacity_logits": torch.logit(torch.full((n,), init_opacity, device=dev)),
             "sh0": sh[:, :1].contiguous(),
             "shN": sh[:, 1:].contiguous(),
         }
@@ -98,7 +98,7 @@ class Gaussians:
     @property
     def quats(self) -> Tensor:
         q = self.params["quats"]
-        return q / q.norm(dim=-1, keepdim=True)
+        return q / q.norm(dim=-1, keepdim=True).clamp_min(1e-12)
 
     @property
     def opacities(self) -> Tensor:
@@ -121,7 +121,7 @@ def knn_mean_distance(xyz: Tensor, k: int = 3, chunk: int = 4096) -> Tensor:
     """Mean distance from each point to its k nearest neighbours (brute force, in chunks)."""
     n = xyz.shape[0]
     if n <= 1:
-        return torch.full((n,), 0.01)
+        return torch.full((n,), 0.01, device=xyz.device)
     k = min(k, n - 1)
     out = torch.empty(n, device=xyz.device)
     for i in range(0, n, chunk):

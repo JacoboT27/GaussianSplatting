@@ -79,7 +79,8 @@ def project_gaussians(means: Tensor, covs3d: Tensor, cam: Camera, near: float = 
     det = a * c - b * b
 
     if antialiased:
-        opacity_scale = torch.sqrt(torch.clamp_min(det_raw / det.clamp_min(1e-12), 0.0))
+        # clamp above 0: the gradient of sqrt at exactly 0 is infinite (edge-on flat Gaussians)
+        opacity_scale = torch.sqrt(torch.clamp_min(det_raw / det.clamp_min(1e-12), 1e-12))
     else:
         opacity_scale = torch.ones_like(det)
 
