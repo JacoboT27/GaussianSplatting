@@ -71,8 +71,16 @@ def check_capture(scene: str | Path, images_subdir: str | None = None,
     if report["colmap"]["registration_rate"] < 0.9:
         warn("COLMAP placed fewer than 90% of the images; add overlap between neighbouring shots.")
 
+    jumps = path_jumps(model)
+    report["colmap"]["camera_path_jumps"] = jumps
+    if jumps:
+        warn(f"The camera path jumps between {len(jumps)} pair(s) of consecutive images "
+             f"(first: {jumps[0]}). In a video that means some cameras were misplaced: look at "
+             f"camera_map.png. Matching on larger images usually fixes it.")
+
     if out_dir is not None:
         report["overlays"] = [str(p) for p in draw_point_overlays(model, img_dir, Path(out_dir))]
+        report["camera_map"] = str(draw_camera_map(model, Path(out_dir) / "camera_map.png"))
     return report
 
 
@@ -102,9 +110,63 @@ def draw_point_overlays(model, img_dir: Path, out_dir: Path, count: int = 3) -> 
     return written
 
 
+def path_jumps(model, factor: float = 5.0) -> list[str]:
+    """Consecutive images (by file name) whose cameras are much further apart than usual.
+
+    In a video, neighbouring frames are taken a fraction of a second apart, so the camera moves
+    a similar small amount each time. A step `factor` times the median step means COLMAP put a
+    camera, or a whole block of them, in the wrong place.
+    """
+    cams = model.to_cameras()
+    if len(cams) < 3:
+        return []
+    centres = torch.stack([c.center for c in cams])
+    steps = (centres[1:] - centres[:-1]).norm(dim=1)
+    limit = factor * steps.median()
+    return [f"{cams[i].name} -> {cams[i + 1].name}" for i in torch.where(steps > limit)[0].tolist()]
+
+
+def draw_camera_map(model, path: Path, size: int = 640) -> Path:
+    """Top-down map: sparse points in grey, camera positions in order (blue to red), each with a
+    short line showing where it looks. A clean capture is a smooth path around the subject."""
+    cams = model.to_cameras()
+    centres = torch.stack([c.center for c in cams]).double()
+    looks = torch.stack([c.R[2] for c in cams]).double()       # camera z axis = viewing direction
+    pts = torch.from_numpy(model.xyz).double()
+    pts = pts[torch.randperm(len(pts))[:20000]]
+
+    # View from "above": the plane that best fits the camera centres (two largest PCA axes).
+    mean = centres.mean(0)
+    _, _, V = torch.linalg.svd(centres - mean, full_matrices=False)
+    axes = V[:2].T
+    c2, p2, l2 = (centres - mean) @ axes, (pts - mean) @ axes, looks @ axes
+    extent = 1.3 * c2.abs().max().item() + 1e-9                # frame the cameras, crop far points
+    to_px = lambda xy: ((xy / extent) * 0.5 + 0.5) * (size - 1)
+
+    img = Image.new("RGB", (size, size), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    for x, y in to_px(p2).tolist():
+        if 0 <= x < size and 0 <= y < size:
+            d.point((x, y), fill=(170, 170, 170))
+    cpx = to_px(c2).tolist()
+    for i in range(len(cpx) - 1):
+        d.line([tuple(cpx[i]), tuple(cpx[i + 1])], fill=(210, 210, 230))
+    arrow = 0.06 * size
+    for i, ((x, y), (lx, ly)) in enumerate(zip(cpx, l2.tolist())):
+        t = i / max(1, len(cpx) - 1)
+        col = (int(255 * t), 60, int(255 * (1 - t)))
+        n = max((lx * lx + ly * ly) ** 0.5, 1e-9)
+        d.line([(x, y), (x + arrow * lx / n, y + arrow * ly / n)], fill=col)
+        d.ellipse([x - 3, y - 3, x + 3, y + 3], fill=col)
+    d.text((8, 8), f"{len(cams)} cameras (blue = first, red = last), grey = sparse points", fill=(0, 0, 0))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path)
+    return path
+
+
 def print_report(report: dict) -> None:
     print(f"Images: {report['num_images']} in {report['image_folder']}")
-    for k in ("resolutions", "sharpness_median", "colmap", "overlays"):
+    for k in ("resolutions", "sharpness_median", "colmap", "overlays", "camera_map"):
         if k in report:
             print(f"  {k}: {report[k]}")
     if report["warnings"]:

@@ -58,6 +58,17 @@ def video_duration(video: str | Path) -> float:
     return float(json.loads(out)["format"]["duration"])
 
 
+def video_fps(video: str | Path) -> float:
+    probe = shutil.which("ffprobe")
+    if probe is None:
+        return 0.0
+    out = subprocess.run([probe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "stream=avg_frame_rate", "-of", "json", str(video)],
+                         capture_output=True, text=True, check=True).stdout
+    num, _, den = json.loads(out)["streams"][0]["avg_frame_rate"].partition("/")
+    return float(num) / float(den or 1) if float(den or 1) else 0.0
+
+
 def extract_frames(video: str | Path, out_dir: str | Path, target_frames: int = 200,
                    oversample: int = 3, max_size: int = 1600) -> list[Path]:
     """Extract about `target_frames` sharp frames from `video` into `out_dir`.
@@ -69,6 +80,11 @@ def extract_frames(video: str | Path, out_dir: str | Path, target_frames: int = 
     out_dir.mkdir(parents=True, exist_ok=True)
     duration = video_duration(video)
     fps = (target_frames * oversample / duration) if duration > 0 else 6.0
+    source_fps = video_fps(video)
+    if source_fps > 0:
+        # asking ffmpeg for more frames than the video has would duplicate frames, and two
+        # identical frames have no parallax, which confuses structure-from-motion
+        fps = min(fps, source_fps)
 
     with tempfile.TemporaryDirectory() as tmp:
         scale = f"scale='if(gt(iw,ih),min({max_size},iw),-2)':'if(gt(iw,ih),-2,min({max_size},ih))'"
