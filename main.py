@@ -75,6 +75,8 @@ def parse_args(argv=None):
     ap.add_argument("--train-anyway", action="store_true",
                     help="train even if the pose check found a serious problem")
     ap.add_argument("--steps", type=int, default=None, help="training steps (default: picked from the point count)")
+    ap.add_argument("--backend", choices=["torch", "gsplat"], default="torch",
+                    help="renderer for training: ours (default) or gsplat's CUDA kernels, much faster")
     ap.add_argument("--max-gaussians", type=int, default=CAP, help="cap on the number of Gaussians")
     return ap.parse_args(argv)
 
@@ -148,8 +150,10 @@ def main(argv=None) -> int:
     train_dir = out / "train"
     cmd = [sys.executable, str(Path(__file__).parent / "examples" / "05_train_mcmc.py"), str(scene),
            "--images", images_subdir, "--steps", str(steps), "--out", str(train_dir),
-           "--cap", str(args.max_gaussians), "--init-points", str(args.max_gaussians)]
-    shown = f'python examples/05_train_mcmc.py "{scene}" --images {images_subdir} --steps {steps}'
+           "--cap", str(args.max_gaussians), "--init-points", str(args.max_gaussians),
+           "--backend", args.backend]
+    shown = f'python examples/05_train_mcmc.py "{scene}" --images {images_subdir} --steps {steps}' + (
+        " --backend gsplat" if args.backend == "gsplat" else "")
 
     problems = serious_problems(report)
     if args.poses_only or (problems and not args.train_anyway):

@@ -31,16 +31,15 @@ def render(gaussians: Gaussians, cam: Camera, sh_degree: int | None = None,
 
     features: optional (N, C) per-Gaussian values to blend instead of the SH colour. This is how
               the semantic stage renders feature images with the very same rasterizer.
-    backend:  "torch" (ours, readable) or "gsplat" (CUDA kernels, fast; milestone 6).
+    backend:  "torch" (ours, readable, default) or "gsplat" (the same maths as fused CUDA
+              kernels, much faster, needs an NVIDIA GPU and the gsplat package; milestone 6b).
     """
-    if backend != "torch":
-        raise NotImplementedError("The gsplat backend arrives in milestone 6.")
+    if backend not in ("torch", "gsplat"):
+        raise ValueError(f"unknown backend {backend!r}: use 'torch' or 'gsplat'")
     if sh_degree is None:
         sh_degree = gaussians.max_sh_degree
 
     means = gaussians.means
-    proj = project_gaussians(means, gaussians.covariances(), cam, antialiased=antialiased)
-
     if features is None:
         dirs = means - cam.center.to(means)
         dirs = dirs / dirs.norm(dim=-1, keepdim=True).clamp_min(1e-12)
@@ -48,6 +47,14 @@ def render(gaussians: Gaussians, cam: Camera, sh_degree: int | None = None,
     if background is None:
         background = torch.zeros(features.shape[1], device=means.device)
 
+    if backend == "gsplat":
+        from .gsplat_backend import rasterize_gsplat
+        image, alpha, proj = rasterize_gsplat(means, gaussians.quats, gaussians.scales,
+                                              gaussians.opacities, features, cam,
+                                              background.to(features), antialiased)
+        return RenderOutput(image, alpha, proj)
+
+    proj = project_gaussians(means, gaussians.covariances(), cam, antialiased=antialiased)
     opacities = gaussians.opacities * proj.opacity_scale
     image, alpha = rasterize(proj.means2d, proj.conics, features, opacities, proj.depths,
                              proj.radii, cam.width, cam.height, background=background)

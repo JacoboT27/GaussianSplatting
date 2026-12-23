@@ -64,6 +64,8 @@ def main():
     ap.add_argument("--test-every", type=int, default=8)
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--backend", choices=["torch", "gsplat"], default="torch",
+                    help="renderer: ours in plain PyTorch, or gsplat's CUDA kernels (milestone 6b)")
     args = ap.parse_args()
 
     torch.manual_seed(0)
@@ -96,7 +98,8 @@ def main():
     W, H = cams[0].width, cams[0].height
     centres = torch.stack([c.center for c in cams])
     extent = 1.1 * (centres - centres.mean(0)).norm(dim=1).max().item()
-    say(f"{len(train_ids)} training and {len(test_ids)} held-out photos of {W}x{H} on {device}")
+    say(f"{len(train_ids)} training and {len(test_ids)} held-out photos of {W}x{H} on {device}, "
+        f"{args.backend} renderer")
 
     # ---- start: as step 7, but the size and opacity are flags ---------------------------- # MCMC
     xyz = torch.from_numpy(model.xyz)
@@ -126,7 +129,8 @@ def main():
 
     def evaluate():
         with torch.no_grad():
-            renders = [render(gaussians, cams[i], sh_degree=sh_degree, background=background).image
+            renders = [render(gaussians, cams[i], sh_degree=sh_degree, background=background,
+                              backend=args.backend).image
                        for i in test_ids]
             ps = np.mean([psnr(r, photos[i]) for r, i in zip(renders, test_ids)])
             ss = np.mean([ssim(r.clamp(0, 1), photos[i]).item() for r, i in zip(renders, test_ids)])
@@ -144,7 +148,8 @@ def main():
             order = random.sample(train_ids, len(train_ids))
         i = order.pop()
 
-        rendered = render(gaussians, cams[i], sh_degree=sh_degree, background=background).image
+        rendered = render(gaussians, cams[i], sh_degree=sh_degree, background=background,
+                          backend=args.backend).image
         loss = 0.8 * (rendered - photos[i]).abs().mean() + 0.2 * (1 - ssim(rendered, photos[i]))
         if not args.no_reg:
             loss = loss + densifier.regularization(gaussians)                          # MCMC
@@ -174,7 +179,7 @@ def main():
         sheet.paste(to_image(renders[j]), (k * W, H))
     sheet.save(out / "test_views.png")
     with torch.no_grad():
-        frames = [to_image(render(gaussians, cams[i], background=background).image)
+        frames = [to_image(render(gaussians, cams[i], background=background, backend=args.backend).image)
                   for i in range(0, len(cams), max(1, len(cams) // 60))]
     frames[0].save(out / "flythrough.gif", save_all=True, append_images=frames[1:], duration=80, loop=0)
     save_ply(gaussians, out / "scene.ply")
