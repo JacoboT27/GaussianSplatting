@@ -1,15 +1,18 @@
 """Milestone 5: the step 7 training loop plus MCMC densification.
 
 Everything is as in 04_train_real_scene.py except the lines marked  # MCMC  :
-  * start from fewer Gaussians (default 100k of COLMAP's points) and let MCMC grow them to a
-    hard cap (default 150k), so the final count matches the step 7 baseline and the comparison
-    is fair: same number of Gaussians, different placement;
-  * start them more opaque (0.5, as the paper does) so there is room to fade out the ones that
-    are not needed. (The paper also starts them 10x smaller, --init-scale 0.1. In runs of a few
-    thousand steps that leaves holes that take too long to close, so the default here is 1.0.);
+  * start from the same 150k COLMAP points and opacity 0.1 as step 7. MCMC then keeps the
+    count at the cap and only *moves* Gaussians: dead ones are relocated to where live ones are.
+    A GPU comparison at 1,000 steps (scripts/mcmc_ablation.py) found this best of the settings
+    tried, about level with step 7: 25.30 dB vs 25.20. The paper's choices did worse in our short
+    runs: starting at opacity 0.5 cost about 1.5 dB (our guess: blobs as large as ours, at 0.5,
+    cover each other and take long to thin out), and starting from fewer points and growing cost about
+    0.6 dB, since until it reaches the cap it simply has fewer Gaussians. Both are still flags:
+    --init-opacity 0.5, --init-points 100000. (The paper also starts Gaussians 10x smaller,
+    --init-scale 0.1, which left holes in our short CPU runs.)
   * add the opacity and scale regularisers to the loss;
   * after each optimizer step, call densifier.step(): every 100 steps it relocates dead
-    Gaussians and adds 5% more, and every step it adds a little noise to nearly transparent ones.
+    Gaussians and adds 5% more up to the cap (none with the default start, already at the cap), and every step it adds a little noise to nearly transparent ones.
 
 The densification itself is in splat/train/densify_mcmc.py.
 
@@ -47,13 +50,13 @@ def main():
     ap.add_argument("scene")
     ap.add_argument("--images", default="images_8")
     ap.add_argument("--steps", type=int, default=7000)
-    ap.add_argument("--init-points", type=int, default=100_000, help="Gaussians to start from")   # MCMC
+    ap.add_argument("--init-points", type=int, default=150_000, help="Gaussians to start from")   # MCMC
     ap.add_argument("--cap", type=int, default=150_000, help="maximum number of Gaussians")      # MCMC
     ap.add_argument("--refine-start", type=int, default=500)                                     # MCMC
     ap.add_argument("--init-scale", type=float, default=1.0,
                     help="starting size as a multiple of the neighbour distance (the paper uses 0.1 "
                          "for 30k-step runs; in short runs that leaves gaps that take long to close)")
-    ap.add_argument("--init-opacity", type=float, default=0.5)                                    # MCMC
+    ap.add_argument("--init-opacity", type=float, default=0.1)                                    # MCMC
     ap.add_argument("--no-noise", action="store_true", help="experiment: switch off position noise")
     ap.add_argument("--no-reg", action="store_true", help="experiment: switch off the regularisers")
     ap.add_argument("--stop-at", type=int, default=None,
@@ -95,7 +98,7 @@ def main():
     extent = 1.1 * (centres - centres.mean(0)).norm(dim=1).max().item()
     say(f"{len(train_ids)} training and {len(test_ids)} held-out photos of {W}x{H} on {device}")
 
-    # ---- start: fewer, more opaque Gaussians ------------------------------------------- # MCMC
+    # ---- start: as step 7, but the size and opacity are flags ---------------------------- # MCMC
     xyz = torch.from_numpy(model.xyz)
     rgb = torch.from_numpy(model.rgb).float() / 255.0
     if len(xyz) > args.init_points:
