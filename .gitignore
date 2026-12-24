@@ -8,3 +8,4 @@ data/
 outputs/
 *.ply
 !assets/*.ply
+gsplat_shell.bat
