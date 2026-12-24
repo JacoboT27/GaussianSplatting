@@ -34,7 +34,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-MODEL = "facebook/mask2former-swin-tiny-coco-panoptic"
+MODEL = "facebook/mask2former-swin-large-coco-panoptic"
 NUM_THINGS = 80        # in this model, classes 0-79 are things and 80-132 are stuff
 
 
@@ -119,16 +119,20 @@ def clean_name(name: str) -> str:
     return name.replace("-merged", "").replace("-other", "").replace("-stuff", "")
 
 
-def draw_segments(photo: Image.Image, seg_map: np.ndarray, segments: list[Segment]) -> Image.Image:
+def segment_colour(i: int) -> np.ndarray:
+    """RGB in 0-1. Stepping the hue by the golden ratio keeps consecutive colours far apart."""
+    return np.array(colorsys.hsv_to_rgb((i * 0.618) % 1.0, 0.75, 1.0))
+
+
+def draw_segments(photo: Image.Image, seg_map: np.ndarray, segments: list[Segment],
+                  numbered: bool = True) -> Image.Image:
     """The photo next to the same photo with every segment tinted and named."""
     rgb = np.asarray(photo, dtype=np.float32)
     # Unlabelled pixels stay dark grey, so gaps are easy to see.
     tinted = np.repeat(rgb.mean(axis=2, keepdims=True), 3, axis=2) * 0.4
     for i, s in enumerate(segments):
-        # Stepping the hue by the golden ratio keeps consecutive colours far apart.
-        colour = 255 * np.array(colorsys.hsv_to_rgb((i * 0.618) % 1.0, 0.75, 1.0))
         mask = seg_map == s.id
-        tinted[mask] = 0.45 * rgb[mask] + 0.55 * colour
+        tinted[mask] = 0.45 * rgb[mask] + 0.55 * 255 * segment_colour(i)
     right = Image.fromarray(tinted.astype(np.uint8))
 
     draw = ImageDraw.Draw(right)
@@ -140,7 +144,7 @@ def draw_segments(photo: Image.Image, seg_map: np.ndarray, segments: list[Segmen
         # Put the name on the segment's own pixel closest to its centre. The centre itself can
         # fall outside the segment, for example in the hole of a ring.
         k = np.argmin((xs - xs.mean()) ** 2 + (ys - ys.mean()) ** 2)
-        draw.text((int(xs[k]), int(ys[k])), f"{s.id} {s.name}", font=font, anchor="mm",
+        draw.text((int(xs[k]), int(ys[k])), f"{s.id} {s.name}" if numbered else s.name, font=font, anchor="mm",
                   fill=(255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0))
 
     both = Image.new("RGB", (2 * photo.width, photo.height))

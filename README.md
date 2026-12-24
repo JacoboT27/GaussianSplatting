@@ -71,6 +71,8 @@ splat/
   io/sfm.py                photos -> camera poses with COLMAP (pycolmap), then undistort
   io/ply.py                standard 3DGS .ply read/write
   capture/check.py         capture quality report
+  semantics/segment.py     objects in one photo with Mask2Former (133 COCO-panoptic classes)
+  semantics/vote.py        photo labels -> one class per Gaussian, by blending weight
   train/densify_mcmc.py    MCMC densification: relocate, grow, position noise
 scripts/check_gpu.py       check that PyTorch can use the GPU, and what to fix if not
 scripts/patch_gsplat_windows.py  two edits so gsplat's CUDA code compiles on Windows
@@ -130,7 +132,7 @@ docker run --gpus all --rm -v "$PWD/data:/workspace/data" -v "$PWD/outputs:/work
 
 ```bash
 python scripts/check_gpu.py    # should end with "All good: training will run on the GPU."
-pytest                         # 15 tests, a few seconds (2 more need gsplat and a GPU)
+pytest                         # 20 tests, a few seconds (4 more need gsplat and a GPU)
 ```
 
 If `check_gpu.py` reports a CPU-only build, reinstall the GPU build inside your environment:
@@ -228,7 +230,7 @@ minute, so 0.4 min means roughly 20-30 s). Its quality is within 0.07 dB and 0.0
 renderer, which fits a single run of a training that uses random noise and random photo order,
 since `tests/test_gsplat_backend.py` shows the two renderers give the same images and gradients.
 The memory column matches too, but it may be the training's own tensors (photos, Adam state)
-rather than either renderer. With this speed, the paper's 30,000 steps take minutes instead of
+rather than either renderer. At 0.01 s per step, the paper's 30,000 steps should take minutes instead of
 hours.
 
 What we learned getting MCMC stable (1,000-step comparisons on the same scene, from
@@ -265,7 +267,7 @@ What we learned getting MCMC stable (1,000-step comparisons on the same scene, f
 | 5 | MCMC densification (`examples/05_…`) | Relocating Gaussians instead of hand-tuned clone/split rules | Done |
 | 6a | Own video or photos to camera poses (`main.py`: frames, COLMAP via pycolmap, undistort, pose check) | Structure from motion; how to tell good poses from bad | Done |
 | 6b | gsplat CUDA backend (`--backend gsplat`) | Speed: same maths, fused kernels | Done |
-| 7 | Labelled splats: Mask2Former COCO-panoptic labels voted onto Gaussians, then instances | Lifting 2D segmentation into 3D | Planned |
+| 7 | Labelled splats: Mask2Former COCO-panoptic labels voted onto Gaussians, then instances | Lifting 2D segmentation into 3D | In progress: classes on Gaussians work, separate objects next |
 | 8 | Feed-forward comparison (AnySplat) | Pose-free, training-free reconstruction | Planned |
 
 ## References
