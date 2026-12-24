@@ -11,4 +11,11 @@
 torch>=2.7
 numpy>=1.26
 pillow>=10.0
+# COLMAP structure-from-motion, prebuilt wheels for Windows/Linux/macOS (no separate COLMAP install)
+pycolmap>=3.12
+# Mask2Former, to find objects in photos (splat/semantics). Neither package touches PyTorch.
+transformers>=5.0
+scipy>=1.11
+# The 3D windows main.py opens at the end (splat/viewer.py)
+viser>=1.0
 pytest>=8.0

@@ -16,3 +16,8 @@ dependencies:
       # PyTorch's own index, so pip installs the CUDA 13.2 GPU build (RTX 50-series needs CUDA 12.8+)
       - --index-url https://download.pytorch.org/whl/cu132
       - torch>=2.7
+      - --extra-index-url https://pypi.org/simple
+      - pycolmap>=3.12
+      - transformers>=5.0
+      - scipy>=1.11
+      - viser>=1.0

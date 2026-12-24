@@ -73,6 +73,7 @@ splat/
   capture/check.py         capture quality report
   semantics/segment.py     objects in one photo with Mask2Former (133 COCO-panoptic classes)
   semantics/vote.py        photo labels -> one class per Gaussian, by blending weight
+  viewer.py                scenes in browser windows you can rotate (viser)
   train/densify_mcmc.py    MCMC densification: relocate, grow, position noise
 scripts/check_gpu.py       check that PyTorch can use the GPU, and what to fix if not
 scripts/patch_gsplat_windows.py  two edits so gsplat's CUDA code compiles on Windows
@@ -132,7 +133,7 @@ docker run --gpus all --rm -v "$PWD/data:/workspace/data" -v "$PWD/outputs:/work
 
 ```bash
 python scripts/check_gpu.py    # should end with "All good: training will run on the GPU."
-pytest                         # 20 tests, a few seconds (4 more need gsplat and a GPU)
+pytest                         # 26 tests, a few seconds (4 more need gsplat and a GPU)
 ```
 
 If `check_gpu.py` reports a CPU-only build, reinstall the GPU build inside your environment:
@@ -204,6 +205,20 @@ which usually means part of the scene was placed in the wrong spot. Then look at
 around the object) and re-film slower, or pass `--train-anyway`. `--poses-only` stops after the
 poses, and a second run reuses them instead of running COLMAP again.
 
+Every run ends by opening the scene in a browser window that you can rotate and zoom
+(`--no-view` skips it). Two flags work with the objects in the scene:
+
+```bash
+# Also label every Gaussian with one of 133 COCO classes, and show the labelled scene
+python main.py my_video.mp4 --object-detection
+
+# Keep only the classes you name, as many as you like; writes only_bottle_cardboard.ply
+python main.py my_video.mp4 --segment bottle cardboard
+```
+
+Trained scenes and labels are reused when you run the same input again, so trying another
+`--segment` takes seconds. `python -m splat.viewer scene.ply` shows any scene again.
+
 Read the [capture guide](docs/capture.md) before you film your own scene.
 
 ## Results
@@ -267,7 +282,7 @@ What we learned getting MCMC stable (1,000-step comparisons on the same scene, f
 | 5 | MCMC densification (`examples/05_…`) | Relocating Gaussians instead of hand-tuned clone/split rules | Done |
 | 6a | Own video or photos to camera poses (`main.py`: frames, COLMAP via pycolmap, undistort, pose check) | Structure from motion; how to tell good poses from bad | Done |
 | 6b | gsplat CUDA backend (`--backend gsplat`) | Speed: same maths, fused kernels | Done |
-| 7 | Labelled splats: Mask2Former COCO-panoptic labels voted onto Gaussians, then instances | Lifting 2D segmentation into 3D | In progress: classes on Gaussians work, separate objects next |
+| 7 | Labelled splats: Mask2Former COCO-panoptic labels voted onto Gaussians, then instances | Lifting 2D segmentation into 3D | Classes done (`--object-detection`, `--segment`); separating objects of one class is on hold |
 | 8 | Feed-forward comparison (AnySplat) | Pose-free, training-free reconstruction | Planned |
 
 ## References

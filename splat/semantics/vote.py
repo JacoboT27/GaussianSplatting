@@ -100,49 +100,57 @@ def render_labels(gaussians: Gaussians, label: Tensor, cam: Camera, backend: str
     return torch.where(out.alpha > 0.5, classes, UNLABELLED)
 
 
-def paint_by_class(gaussians: Gaussians, label: Tensor, classes: list[int]) -> Gaussians:
-    """A copy of the scene where every Gaussian has the flat colour of its class."""
-    rgb = torch.full((len(gaussians), 3), 0.25)                                    # unlabelled: grey
+def class_colours(label: Tensor, classes: list[int]) -> Tensor:
+    """(N, 3) flat colour per Gaussian. Colours go by position in `classes`; unlabelled is grey."""
+    rgb = torch.full((len(label), 3), 0.25)
     for i, c in enumerate(classes):
         rgb[label.cpu() == c] = torch.from_numpy(segment_colour(i)).float()
+    return rgb
+
+
+def keep_classes(gaussians: Gaussians, label: Tensor, wanted: list[int]) -> Gaussians:
+    """Only the Gaussians whose class is in `wanted`, otherwise unchanged."""
+    keep = torch.isin(label, torch.tensor(wanted, device=label.device))
+    params = {k: v.detach()[keep.to(v.device)] for k, v in gaussians.params.items()}
+    return Gaussians(params, gaussians.max_sh_degree)
+
+
+def paint_by_class(gaussians: Gaussians, label: Tensor, classes: list[int]) -> Gaussians:
+    """A copy of the scene where every Gaussian has the flat colour of its class."""
+    rgb = class_colours(label, classes)
     params = {k: v.detach().clone() for k, v in gaussians.params.items()}
     params["sh0"] = rgb_to_sh(rgb)[:, None, :].to(params["sh0"])
     params["shN"] = torch.zeros_like(params["shN"])             # no view-dependent colour
     return Gaussians(params, gaussians.max_sh_degree)
 
 
-def main():
-    ap = argparse.ArgumentParser(description="Vote photo labels onto the Gaussians of a trained scene.")
-    ap.add_argument("ply", help="the trained scene.ply")
-    ap.add_argument("scene", help="the folder it was trained on: photos and COLMAP poses (sparse/)")
-    ap.add_argument("--images", default="images", help="photo subfolder, e.g. images_4")
-    ap.add_argument("--every", type=int, default=1, help="use every Nth photo, for a quicker try")
-    ap.add_argument("--threshold", type=float, default=0.5, help="as in segment.py")
-    ap.add_argument("--model", default=MODEL)
-    ap.add_argument("--backend", choices=["torch", "gsplat"], default="torch")
-    ap.add_argument("--out", default="outputs/labels")
-    args = ap.parse_args()
+def label_scene(ply: str | Path, scene: str | Path, out: str | Path, images: str = "images",
+                every: int = 1, threshold: float = 0.5, model_name: str = MODEL,
+                backend: str = "torch") -> tuple[Tensor, dict[int, str]]:
+    """The whole step: photos vote, a report is printed, and the files above are written to `out`.
 
+    Returns the class of every Gaussian (-1 = none) and the names of the classes that were found,
+    most Gaussians first."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    out = Path(args.out)
+    out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    gaussians = load_ply(args.ply)[0].to(device)
+    gaussians = load_ply(ply)[0].to(device)
     for p in gaussians.params.values():
         p.requires_grad_(False)                                 # the scene itself stays as it is
 
-    img_dir = Path(args.scene) / args.images
-    cams = read_model(find_sparse_dir(args.scene)).to_cameras()[::args.every]
+    img_dir = Path(scene) / images
+    cams = read_model(find_sparse_dir(scene)).to_cameras()[::every]
     # Every 8th photo does not vote. We use those to check the result on views it has not seen.
     check_ids = set(range(0, len(cams), 8)) if len(cams) > 8 else set()
     print(f"{len(gaussians):,} Gaussians, {len(cams) - len(check_ids)} photos vote, "
-          f"{len(check_ids)} are kept for checking ({device}, {args.backend} renderer)")
-    processor, model = load_model(args.model, device)
+          f"{len(check_ids)} are kept for checking ({device}, {backend} renderer)")
+    processor, model = load_model(model_name, device)
 
     def load(cam: Camera) -> tuple[Camera, Image.Image, Tensor]:
         photo = Image.open(img_dir / cam.name).convert("RGB")
         cam = cam.scaled(photo.width / cam.width).to(device)
         cam.width, cam.height = photo.size
-        classes = classes_of_photo(photo, processor, model, args.threshold)
+        classes = classes_of_photo(photo, processor, model, threshold)
         return cam, photo, torch.from_numpy(classes).to(device)
 
     # ---- vote --------------------------------------------------------------------------------
@@ -151,7 +159,7 @@ def main():
     t0 = time.time()
     for n, cam in enumerate(voters, 1):
         cam, _, class_map = load(cam)
-        count_votes(gaussians, cam, class_map, votes, args.backend)
+        count_votes(gaussians, cam, class_map, votes, backend)
         if n % 10 == 0 or n == len(voters):
             print(f"  {n}/{len(voters)} photos, {(time.time() - t0) / n:.2f} s each", flush=True)
     label, share = pick_labels(votes)
@@ -173,7 +181,7 @@ def main():
     legend = [Segment(c + 1, c, clean_name(names[c]), 1.0, c < NUM_THINGS) for c in legend]
     for i in sorted(check_ids):
         cam, photo, seen = load(cams[i])
-        from_3d = render_labels(gaussians, label, cam, args.backend)
+        from_3d = render_labels(gaussians, label, cam, backend)
         both = (seen != UNLABELLED) & (from_3d != UNLABELLED)
         same += int((seen == from_3d)[both].sum())
         labelled += int(both.sum())
@@ -194,6 +202,22 @@ def main():
              extra={"label": label.cpu().numpy(), "label_share": share.cpu().numpy()})
     save_ply(paint_by_class(gaussians, label, classes), out / "classes.ply")
     print(f"Wrote classes.ply, scene_labels.ply and check_*.png to {out}")
+    return label.cpu(), {c: clean_name(names[c]) for c in classes}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Vote photo labels onto the Gaussians of a trained scene.")
+    ap.add_argument("ply", help="the trained scene.ply")
+    ap.add_argument("scene", help="the folder it was trained on: photos and COLMAP poses (sparse/)")
+    ap.add_argument("--images", default="images", help="photo subfolder, e.g. images_4")
+    ap.add_argument("--every", type=int, default=1, help="use every Nth photo, for a quicker try")
+    ap.add_argument("--threshold", type=float, default=0.5, help="as in segment.py")
+    ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--backend", choices=["torch", "gsplat"], default="torch")
+    ap.add_argument("--out", default="outputs/labels")
+    args = ap.parse_args()
+    label_scene(args.ply, args.scene, args.out, args.images, args.every, args.threshold, args.model,
+                args.backend)
 
 
 if __name__ == "__main__":

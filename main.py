@@ -9,10 +9,17 @@ Pipeline (see README.md for the concepts behind each stage):
                   then a pose check (camera map, points drawn on photos)
     4. train      examples/05_train_mcmc.py on the posed scene, with an image size and a step
                   count picked from the data; the scene ends up in <out>/scene.ply
+    5. labels     only with --object-detection or --segment: Mask2Former names what is in the
+                  photos, and the photos vote on every Gaussian (splat/semantics/vote.py)
+    6. view       the scenes open in browser windows you can rotate; --no-view skips this
+
+    python main.py my_video.mp4 --object-detection              also show the labelled scene
+    python main.py my_video.mp4 --segment bottle "wine glass"   also show only those objects
 
 If the pose check finds a serious problem (cameras COLMAP could not place, or a jump in the
 camera path) it stops before training and says why; --train-anyway overrides that.
---poses-only stops after the poses. A second run reuses <out>/posed instead of redoing COLMAP.
+--poses-only stops after the poses. A second run reuses what is already there: the frames, the poses, the
+trained scene if the training settings are the same (--retrain overrides that), and the labels.
 """
 
 from __future__ import annotations
@@ -25,9 +32,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import torch
+
 from splat.capture.check import check_capture, print_report
-from splat.io.colmap import find_sparse_dir
+from splat.io.colmap import find_sparse_dir, read_model
 from splat.io.frames import extract_frames, is_video, list_images
+from splat.io.ply import load_ply, save_ply
+from splat.semantics.segment import MODEL, class_names, find_classes, segment_colour
+from splat.semantics.vote import class_colours, keep_classes, label_scene
+from splat.viewer import View, show, viewer_available
 
 # Training settings main.py suggests. 05_train_mcmc.py starts from the COLMAP points, grows
 # the count 5% every 100 steps from step 500, up to --cap, and stops growing at 80% of --steps.
@@ -78,7 +91,18 @@ def parse_args(argv=None):
     ap.add_argument("--backend", choices=["torch", "gsplat"], default="torch",
                     help="renderer for training: ours (default) or gsplat's CUDA kernels, much faster")
     ap.add_argument("--max-gaussians", type=int, default=CAP, help="cap on the number of Gaussians")
-    return ap.parse_args(argv)
+    ap.add_argument("--retrain", action="store_true", help="train again even if this scene is already trained")
+    ap.add_argument("--object-detection", action="store_true",
+                    help="label the objects in the 3D scene, and show the labelled scene too")
+    ap.add_argument("--segment", nargs="+", metavar="CLASS", default=None,
+                    help="keep only these classes, e.g. --segment bottle cardboard \"dining table\"")
+    ap.add_argument("--label-model", default=None,
+                    help="another Mask2Former COCO-panoptic model from Hugging Face, e.g. the tiny one")
+    ap.add_argument("--no-view", action="store_true", help="do not open the 3D windows at the end")
+    args = ap.parse_args(argv)
+    if args.segment:                                            # also accept --segment bottle,cardboard
+        args.segment = [name for part in args.segment for name in part.split(",") if name.strip()]
+    return args
 
 
 def serious_problems(report: dict) -> list[str]:
@@ -99,6 +123,23 @@ def main(argv=None) -> int:
     if not src.exists():
         print(f"Input not found: {src}")
         return 1
+    wants_labels = args.object_detection or bool(args.segment)
+    wanted: list[int] = []
+    if wants_labels:                      # find typos and missing packages now, not after the training
+        try:
+            names = class_names(args.label_model or MODEL)
+            import scipy  # noqa: F401  (Mask2Former needs it)
+            wanted = find_classes(args.segment or [], names)
+        except ImportError as e:
+            print(f"Labels need two more packages: pip install transformers scipy  ({e})")
+            return 1
+        except (ValueError, OSError) as e:                          # OSError: could not download
+            print(e)
+            return 1
+    if not args.no_view and not viewer_available():
+        print("The 3D windows need one more package: pip install viser  (continuing without them)")
+        args.no_view = True
+    total = 6 if wants_labels else 5
     out = Path(args.out) if args.out else Path("outputs") / src.stem
     out.mkdir(parents=True, exist_ok=True)
 
@@ -108,15 +149,18 @@ def main(argv=None) -> int:
             print(f"{src} is a file but not a video I recognise (.mp4, .mov, ...).")
             return 1
         scene, images_subdir = out / "scene", "images"
-        print(f"[1/5] Extracting about {args.frames} sharp frames from {src.name} ...")
-        frames = extract_frames(src, scene / images_subdir, target_frames=args.frames)
-        print(f"      kept {len(frames)} frames in {scene / images_subdir}")
+        if (out / "pose_report.json").exists() and (scene / images_subdir).is_dir():
+            print(f"[1/{total}] Reusing the frames from an earlier run in {scene / images_subdir}")
+        else:
+            print(f"[1/{total}] Extracting about {args.frames} sharp frames from {src.name} ...")
+            frames = extract_frames(src, scene / images_subdir, target_frames=args.frames)
+            print(f"      kept {len(frames)} frames in {scene / images_subdir}")
     else:
         scene, images_subdir = src, args.images
-        print(f"[1/5] Using images from {src}")
+        print(f"[1/{total}] Using images from {src}")
 
     # 2. check -------------------------------------------------------------------------------
-    print("[2/5] Checking the capture ...")
+    print(f"[2/{total}] Checking the capture ...")
     report = check_capture(scene, images_subdir, out / "capture_check")
     print_report(report)
     (out / "capture_report.json").write_text(json.dumps(report, indent=2))
@@ -126,16 +170,16 @@ def main(argv=None) -> int:
     # 3. poses -------------------------------------------------------------------------------
     posed = out / "posed"
     if find_sparse_dir(scene) is not None:
-        print(f"[3/5] Found COLMAP poses in {find_sparse_dir(scene)}")
+        print(f"[3/{total}] Found COLMAP poses in {find_sparse_dir(scene)}")
         images_subdir = images_subdir or pick_image_folder(scene)
     else:
         if find_sparse_dir(posed) is not None and (out / "pose_report.json").exists():
-            print(f"[3/5] Reusing the camera poses from an earlier run in {posed}")
+            print(f"[3/{total}] Reusing the camera poses from an earlier run in {posed}")
             report = json.loads((out / "pose_report.json").read_text())
         else:
             from splat.io.sfm import run_sfm
             sequential = src.is_file() if args.matcher == "auto" else args.matcher == "sequential"
-            print(f"[3/5] Camera poses with COLMAP ({'sequential' if sequential else 'exhaustive'} matching) ...")
+            print(f"[3/{total}] Camera poses with COLMAP ({'sequential' if sequential else 'exhaustive'} matching) ...")
             run_sfm(scene / (images_subdir or ""), posed, sequential=sequential, use_gpu=args.colmap_gpu)
             print("      Checking the poses ...")
             report = check_capture(posed, "images", out / "pose_check")
@@ -143,7 +187,6 @@ def main(argv=None) -> int:
             (out / "pose_report.json").write_text(json.dumps(report, indent=2))
         scene, images_subdir = posed, pick_image_folder(posed)
 
-    from splat.io.colmap import read_model
     n_points = int(read_model(find_sparse_dir(scene)).xyz.shape[0])
     steps, cap_step = suggest_steps(n_points, args.max_gaussians)
     steps = args.steps or steps
@@ -167,23 +210,79 @@ def main(argv=None) -> int:
         return 0 if args.poses_only else 2
 
     # 4. train -------------------------------------------------------------------------------
-    if n_points >= args.max_gaussians:
-        growth = f"starting from {args.max_gaussians:,} of the {n_points:,} COLMAP points"
+    # The settings that change the result. The backend is not one of them: both train the same model.
+    settings = {"scene": str(scene.resolve()), "images": images_subdir, "steps": steps,
+                "max_gaussians": args.max_gaussians}
+    done_file, ply = train_dir / "settings.json", out / "scene.ply"
+    if not args.retrain and ply.exists() and read_json(done_file) == settings:
+        print(f"[4/{total}] Reusing the scene already trained with these settings (--retrain to train again)")
     else:
-        growth = (f"{n_points:,} COLMAP points growing to {args.max_gaussians:,} Gaussians "
-                  f"by about step {min(cap_step, steps):,}")
-    print(f"[4/5] Training: {images_subdir}, {steps} steps, {growth}")
-    print(f"      (same as: {shown})", flush=True)
-    env = {**os.environ, "PYTHONUNBUFFERED": "1"}        # progress lines appear as they happen
-    result = subprocess.run(cmd, env=env)
-    if result.returncode != 0:
-        print(f"Training failed (exit code {result.returncode}).")
-        return result.returncode
+        if n_points >= args.max_gaussians:
+            growth = f"starting from {args.max_gaussians:,} of the {n_points:,} COLMAP points"
+        else:
+            growth = (f"{n_points:,} COLMAP points growing to {args.max_gaussians:,} Gaussians "
+                      f"by about step {min(cap_step, steps):,}")
+        print(f"[4/{total}] Training: {images_subdir}, {steps} steps, {growth}")
+        print(f"      (same as: {shown})", flush=True)
+        env = {**os.environ, "PYTHONUNBUFFERED": "1"}        # progress lines appear as they happen
+        result = subprocess.run(cmd, env=env)
+        if result.returncode != 0:
+            print(f"Training failed (exit code {result.returncode}).")
+            return result.returncode
+        shutil.copyfile(train_dir / "scene.ply", ply)
+        done_file.write_text(json.dumps(settings))
+    print(f"      {ply}  (test views, fly-through and log in {train_dir})")
 
-    # 5. export ------------------------------------------------------------------------------
-    shutil.copy2(train_dir / "scene.ply", out / "scene.ply")
-    print(f"[5/5] Done: {out / 'scene.ply'}  (test views, fly-through and log in {train_dir})")
+    gaussians = load_ply(ply)[0]
+    views = [View("Scene", gaussians)]
+
+    # 5. labels ------------------------------------------------------------------------------
+    if wants_labels:
+        print(f"[5/{total}] Labels")
+        label, classes = get_labels(args, ply, scene, images_subdir, out / "labels")
+        if args.object_detection:
+            colours = class_colours(label, list(classes))
+            views.append(View("Labelled scene", gaussians, colours.numpy(),
+                              [(name, segment_colour(i)) for i, name in enumerate(classes.values())]))
+        if wanted:
+            missing = [names[c] for c in wanted if c not in classes]
+            if missing:
+                print(f"      Not in this scene: {', '.join(missing)}. "
+                      f"Found: {', '.join(classes.values()) or 'nothing'}.")
+            wanted = [c for c in wanted if c in classes]
+        if wanted:
+            only = keep_classes(gaussians, label, wanted)
+            title = " + ".join(names[c] for c in wanted)
+            only_ply = out / f"only_{'_'.join(names[c].replace(' ', '-') for c in wanted)}.ply"
+            save_ply(only, only_ply)
+            print(f"      Kept {len(only):,} of {len(gaussians):,} Gaussians ({title}): {only_ply}")
+            views.append(View(f"Only {title}", only))
+
+    # 6. view --------------------------------------------------------------------------------
+    print(f"[{total}/{total}] Done, everything is in {out}")
+    if not args.no_view:
+        show(views, read_model(find_sparse_dir(scene)).to_cameras())
     return 0
+
+
+def read_json(path: Path) -> dict | None:
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def get_labels(args, ply: Path, scene: Path, images_subdir: str, out: Path):
+    """The class of every Gaussian and the class names, from an earlier run if it still fits."""
+    model = args.label_model or MODEL
+    done_file, labelled = out / "settings.json", out / "scene_labels.ply"
+    done = read_json(done_file)
+    if done and done["model"] == model and labelled.exists() \
+            and labelled.stat().st_mtime >= ply.stat().st_mtime:
+        print(f"      Reusing the labels in {out}")
+        label = torch.from_numpy(load_ply(labelled)[1]["label"]).long()
+        return label, {int(c): name for c, name in done["classes"].items()}
+    label, classes = label_scene(ply, scene, out, images_subdir, model_name=model, backend=args.backend)
+    done_file.write_text(json.dumps({"model": model, "classes": classes}))
+    return label, classes
+
 
 if __name__ == "__main__":
     sys.exit(main())

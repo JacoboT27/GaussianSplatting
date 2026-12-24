@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import colorsys
+import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,6 +113,26 @@ def merge_proposals(class_probs: torch.Tensor, mask_logits: torch.Tensor, size: 
                 stuff_segment[c] = seg
         seg_map[won] = seg.id
     return seg_map.cpu().numpy(), segments
+
+
+def class_names(model_name: str = MODEL) -> dict[int, str]:
+    """The names the model knows. Reads only its small settings file, not the 870 MB of weights."""
+    from transformers import AutoConfig
+    return {i: clean_name(n) for i, n in AutoConfig.from_pretrained(model_name).id2label.items()}
+
+
+def find_classes(wanted: list[str], names: dict[int, str]) -> list[int]:
+    """Class names typed by a person -> class numbers. Raises ValueError with a hint on a typo."""
+    by_name = {n.lower(): i for i, n in names.items()}
+    found = []
+    for name in dict.fromkeys(w.strip().lower() for w in wanted):
+        if name in by_name:
+            found.append(by_name[name])
+            continue
+        close = difflib.get_close_matches(name, by_name, n=3)
+        hint = f"Did you mean {' or '.join(close)}?" if close else f"It knows: {', '.join(sorted(by_name))}."
+        raise ValueError(f"The model has no class called '{name}'. {hint}")
+    return found
 
 
 def clean_name(name: str) -> str:
